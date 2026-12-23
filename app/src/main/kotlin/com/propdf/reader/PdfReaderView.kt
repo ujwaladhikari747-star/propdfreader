@@ -35,39 +35,44 @@ class PdfReaderView(context: Context) : View(context) {
     private val pageRect = RectF()
 
     private val scaleDetector =
-    ScaleGestureDetector(
-        context,
-        object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        ScaleGestureDetector(
+            context,
+            object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
 
-            override fun onScale(
-                detector: ScaleGestureDetector
-            ): Boolean {
+                override fun onScale(
+                    detector: ScaleGestureDetector
+                ): Boolean {
 
-                val oldZoom = zoom
+                    val oldZoom = zoom
 
-                zoom = (zoom * detector.scaleFactor)
-                .coerceIn(1f, 5f)
+                    zoom = (zoom * detector.scaleFactor)
+                        .coerceIn(1f, 5f)
 
-                val factor = zoom / oldZoom
+                    val factor = zoom / oldZoom
 
-                offsetX =
-                detector.focusX -
-                (detector.focusX - offsetX) * factor
+                    // Keep the exact pinch focal point stationary.
+                    val rect = getPageRect()
+                    val centerX = rect.centerX()
+                    val centerY = rect.centerY()
 
-                offsetY =
-                detector.focusY -
-                (detector.focusY - offsetY) * factor
+                    offsetX =
+                        detector.focusX - centerX -
+                        (detector.focusX - centerX - offsetX) * factor
 
-                constrainPosition()
+                    offsetY =
+                        detector.focusY - centerY -
+                        (detector.focusY - centerY - offsetY) * factor
 
-                invalidate()
+                    constrainPosition()
 
-                onZoomChanged?.invoke(zoom)
+                    invalidate()
 
-                return true
+                    onZoomChanged?.invoke(zoom)
+
+                    return true
+                }
             }
-        }
-    )
+        )
 
     init {
         setBackgroundColor(Color.rgb(235, 238, 243))

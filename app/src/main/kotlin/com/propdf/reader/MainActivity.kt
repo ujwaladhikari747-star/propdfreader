@@ -27,7 +27,7 @@ class MainActivity : Activity() {
     private val manager = PdfDocumentManager()
 
     private val executor =
-        Executors.newSingleThreadExecutor()
+    Executors.newSingleThreadExecutor()
 
     private val handler = Handler(Looper.getMainLooper())
 
@@ -56,8 +56,8 @@ class MainActivity : Activity() {
         window.statusBarColor = backgroundColor
         window.navigationBarColor = backgroundColor
         window.decorView.systemUiVisibility =
-            View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
-            View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
+        View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
 
         buildInterface()
     }
@@ -174,10 +174,6 @@ class MainActivity : Activity() {
             setPadding(dp(8), dp(4), dp(8), dp(12))
         }
 
-        val zoomOutButton = makeButton("−")
-        val zoomInButton = makeButton("+")
-        val fitButton = makeButton("Fit page")
-
         zoomLabel = TextView(this).apply {
             text = "100%"
             textSize = 14f
@@ -185,31 +181,10 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
         }
 
-        zoomControls.addView(zoomOutButton)
-
         zoomControls.addView(
             zoomLabel,
             LinearLayout.LayoutParams(dp(75), dp(44))
         )
-
-        zoomControls.addView(zoomInButton)
-        zoomControls.addView(fitButton)
-
-        zoomOutButton.setOnClickListener {
-            readerView.setZoomLevel(
-                readerView.getZoom() / 1.25f
-            )
-        }
-
-        zoomInButton.setOnClickListener {
-            readerView.setZoomLevel(
-                readerView.getZoom() * 1.25f
-            )
-        }
-
-        fitButton.setOnClickListener {
-            readerView.resetZoom()
-        }
 
         root.addView(zoomControls)
 
@@ -235,7 +210,7 @@ class MainActivity : Activity() {
         requestCode: Int,
         resultCode: Int,
         data: Intent?
-    ) {
+    ) { 
         super.onActivityResult(requestCode, resultCode, data)
 
         if (requestCode == PICK_PDF &&
@@ -336,7 +311,7 @@ class MainActivity : Activity() {
 
                 try {
                     val ratio =
-                        manager.getPageAspectRatio(page)
+                    manager.getPageAspectRatio(page)
 
                     val bitmap = manager.renderPage(
                         page,
@@ -394,23 +369,23 @@ class MainActivity : Activity() {
     private fun updateNavigation() {
 
         pageLabel.text =
-            if (totalPages > 0) {
-                "Page ${currentPage + 1} of $totalPages"
-            } else {
-                "No document"
-            }
+        if (totalPages > 0) {
+            "Page ${currentPage + 1} of $totalPages"
+        } else {
+            "No document"
+        }
 
         previousButton.isEnabled =
-            totalPages > 0 && currentPage > 0
+        totalPages > 0 && currentPage > 0
 
         nextButton.isEnabled =
-            totalPages > 0 && currentPage < totalPages - 1
+        totalPages > 0 && currentPage < totalPages - 1
 
         previousButton.alpha =
-            if (previousButton.isEnabled) 1f else 0.4f
+        if (previousButton.isEnabled) 1f else 0.4f
 
         nextButton.alpha =
-            if (nextButton.isEnabled) 1f else 0.4f
+        if (nextButton.isEnabled) 1f else 0.4f
     }
 
     private fun makeButton(label: String): Button {
@@ -424,9 +399,9 @@ class MainActivity : Activity() {
             minWidth = dp(48)
             minHeight = dp(44)
             backgroundTintList =
-                android.content.res.ColorStateList.valueOf(
-                    Color.rgb(239, 244, 255)
-                )
+            android.content.res.ColorStateList.valueOf(
+                Color.rgb(239, 244, 255)
+            )
         }
     }
 
