@@ -11,21 +11,19 @@ import android.graphics.Typeface
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.view.Gravity
-import android.view.ScaleGestureDetector
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.widget.Button
 import android.widget.FrameLayout
-import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
-import androidx.recyclerview.widget.LinearLayoutManager
-import androidx.recyclerview.widget.RecyclerView
 import org.json.JSONArray
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
-import kotlin.math.roundToInt
+import kotlin.math.abs
 
 class MainActivity : Activity() {
 
@@ -40,23 +38,8 @@ class MainActivity : Activity() {
     private val executor = Executors.newFixedThreadPool(2)
     private val renderVersion = AtomicInteger(0)
 
-    private lateinit var recyclerView: RecyclerView
-    private lateinit var readerScroller: HorizontalScrollView
-    private lateinit var readerContent: FrameLayout
-    private lateinit var scaleDetector: ScaleGestureDetector
-
-    private var totalPages = 0
-    private var currentUri: Uri? = null
-    private var pageAdapter: PdfPageAdapter? = null
+    private var zoomableView: ZoomablePdfView? = null
     private var isReaderScreen = false
-
-    private var pageRatios: List<Float> = emptyList()
-
-    private var zoomScale = 1f
-    private val minimumZoom = 1f
-    private val maximumZoom = 4f
-
-    private var baseDisplayWidth = 0
 
     private val backgroundColor = Color.WHITE
     private val primaryColor = Color.rgb(37, 99, 235)
@@ -67,11 +50,28 @@ class MainActivity : Activity() {
 
         window.statusBarColor = backgroundColor
         window.navigationBarColor = backgroundColor
+
         window.decorView.systemUiVisibility =
-            View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
-            View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
+        View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
 
         buildHomeInterface()
+        handleIncomingIntent(intent)
+    }
+
+    // HANDLE PDF FROM OTHER APPS
+
+    private fun handleIncomingIntent(incomingIntent: Intent?) {
+        if (incomingIntent?.action != Intent.ACTION_VIEW) return
+
+        val uri = incomingIntent.data ?: return
+        loadPdf(uri)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
     }
 
     // HOME SCREEN
@@ -79,6 +79,7 @@ class MainActivity : Activity() {
     private fun buildHomeInterface() {
 
         isReaderScreen = false
+        zoomableView = null
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -87,7 +88,7 @@ class MainActivity : Activity() {
         }
 
         val title = TextView(this).apply {
-            text = "PRO PDF"
+            text = "USUAL PDF"
             textSize = 24f
             setTextColor(textColor)
             typeface = Typeface.DEFAULT_BOLD
@@ -142,12 +143,7 @@ class MainActivity : Activity() {
 
         if (recentDocuments.isEmpty()) {
 
-            val emptyText = TextView(this).apply {
-                text = "No recently opened documents"
-                textSize = 14f
-                setTextColor(Color.GRAY)
-                gravity = Gravity.CENTER
-            }
+            val emptyText = createEmptyText()
 
             root.addView(
                 emptyText,
@@ -165,14 +161,68 @@ class MainActivity : Activity() {
 
             for (uri in recentDocuments) {
 
+                // CARD CONTAINER
+
+                val container = FrameLayout(this).apply {
+                    setBackgroundColor(Color.WHITE)
+                }
+
+                // RED BACKGROUND
+
+                val deleteArea = FrameLayout(this).apply {
+                    setBackgroundColor(Color.rgb(220, 38, 38))
+                }
+
+                val deleteButton = FrameLayout(this).apply {
+                    setBackgroundColor(Color.rgb(220, 38, 38))
+                    isClickable = true
+                    isFocusable = true
+                }
+
+                val deleteIcon = ImageView(this).apply {
+                    setImageResource(android.R.drawable.ic_menu_delete)
+                    setColorFilter(Color.WHITE)
+                    contentDescription = "Delete recent document"
+                }
+
+                deleteButton.addView(
+                    deleteIcon,
+                    FrameLayout.LayoutParams(
+                        dp(28),
+                        dp(28),
+                        Gravity.CENTER
+                    )
+                )
+
+                deleteArea.addView(
+                    deleteButton,
+                    FrameLayout.LayoutParams(
+                        dp(88),
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        Gravity.END
+                    )
+                )
+
+                container.addView(
+                    deleteArea,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                    )
+                )
+
+                // DOCUMENT CARD
+
                 val item = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
                     setPadding(dp(12), dp(8), dp(12), dp(8))
                     setBackgroundColor(Color.WHITE)
+                    elevation = dp(2).toFloat()
+                    isClickable = true
                 }
 
-                val icon = TextView(this).apply {
+                val pdfIcon = TextView(this).apply {
                     text = "PDF"
                     textSize = 12f
                     typeface = Typeface.DEFAULT_BOLD
@@ -182,7 +232,7 @@ class MainActivity : Activity() {
                 }
 
                 item.addView(
-                    icon,
+                    pdfIcon,
                     LinearLayout.LayoutParams(dp(44), dp(44))
                 )
 
@@ -213,21 +263,203 @@ class MainActivity : Activity() {
 
                 item.addView(arrow)
 
-                item.setOnClickListener {
-                    loadPdf(uri)
+                container.addView(
+                    item,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                    )
+                )
+
+                // DIVIDER
+
+                val divider = View(this).apply {
+                    setBackgroundColor(Color.rgb(230, 233, 238))
                 }
 
+                // SWIPE LEFT / RIGHT
+
+                val revealWidth = dp(88).toFloat()
+
+                var startX = 0f
+                var startY = 0f
+                var initialTranslation = 0f
+                var dragging = false
+
+                item.setOnTouchListener { view, event ->
+
+                    when (event.action) {
+
+                        MotionEvent.ACTION_DOWN -> {
+
+                            startX = event.rawX
+                            startY = event.rawY
+                            initialTranslation = view.translationX
+                            dragging = false
+
+                            true
+                        }
+
+                        MotionEvent.ACTION_MOVE -> {
+
+                            val dx = event.rawX - startX
+                            val dy = event.rawY - startY
+
+                            if (
+                                !dragging &&
+                                abs(dx) > dp(8) &&
+                                abs(dx) > abs(dy)
+                            ) {
+                                dragging = true
+                                view.parent.requestDisallowInterceptTouchEvent(true)
+                            }
+
+                            if (dragging) {
+
+                                val translation =
+                                (initialTranslation + dx).coerceIn(
+                                    -revealWidth,
+                                    0f
+                                )
+
+                                view.translationX = translation
+                            }
+
+                            true
+                        }
+
+                        MotionEvent.ACTION_UP -> {
+
+                            if (dragging) {
+
+                                if (item.translationX < -revealWidth * 0.5f) {
+
+                                    // Automatically delete after a sufficient swipe.
+
+                                    item.animate()
+                                    .translationX(-container.width.toFloat())
+                                    .alpha(0f)
+                                    .setDuration(220)
+                                    .withEndAction {
+
+                                        removeRecentDocument(uri)
+
+                                        recentList.removeView(container)
+                                        recentList.removeView(divider)
+
+                                        if (recentList.childCount == 0) {
+                                            recentList.addView(
+                                                createEmptyText(),
+                                                LinearLayout.LayoutParams(
+                                                    LinearLayout.LayoutParams.MATCH_PARENT,
+                                                    dp(100)
+                                                )
+                                            )
+                                        }
+                                    }
+                                    .start()
+
+                                } else {
+
+                                    // Return card if swipe was too short.
+
+                                    item.animate()
+                                    .translationX(0f)
+                                    .setDuration(180)
+                                    .start()
+                                }
+
+                            } else {
+
+                                val dx = event.rawX - startX
+                                val dy = event.rawY - startY
+
+                                if (
+                                    abs(dx) < dp(10) &&
+                                    abs(dy) < dp(10)
+                                ) {
+
+                                    if (item.translationX < -dp(5)) {
+
+                                        item.animate()
+                                        .translationX(0f)
+                                        .setDuration(180)
+                                        .start()
+
+                                    } else {
+                                        item.performClick()
+                                    }
+                                }
+                            }
+
+                            view.parent.requestDisallowInterceptTouchEvent(false)
+                            true
+                        }
+
+                        MotionEvent.ACTION_CANCEL -> {
+
+                            view.animate()
+                            .translationX(
+                                if (view.translationX < -revealWidth * 0.35f)
+                                -revealWidth
+                                else
+                                0f
+                            )
+                            .setDuration(180)
+                            .start()
+
+                            view.parent.requestDisallowInterceptTouchEvent(false)
+                            true
+                        }
+
+                        else -> true
+                    }
+                }
+
+                item.setOnClickListener {
+                    if (item.translationX > -dp(5)) {
+                        loadPdf(uri)
+                    }
+                }
+
+                // DELETE ACTION
+
+                deleteButton.setOnClickListener {
+
+                    item.animate()
+                    .translationX(-container.width.toFloat())
+                    .alpha(0f)
+                    .setDuration(220)
+                    .withEndAction {
+
+                        removeRecentDocument(uri)
+
+                        recentList.removeView(container)
+                        recentList.removeView(divider)
+
+                        if (recentList.childCount == 0) {
+
+                            recentList.addView(
+                                createEmptyText(),
+                                LinearLayout.LayoutParams(
+                                    LinearLayout.LayoutParams.MATCH_PARENT,
+                                    dp(100)
+                                )
+                            )
+                        }
+                    }
+                    .start()
+                }
+
+                // ADD CARD AND DIVIDER
+
                 recentList.addView(
-                    item,
+                    container,
                     LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT,
                         dp(64)
                     )
                 )
-
-                val divider = View(this).apply {
-                    setBackgroundColor(Color.rgb(230, 233, 238))
-                }
 
                 recentList.addView(
                     divider,
@@ -244,203 +476,51 @@ class MainActivity : Activity() {
         setContentView(root)
     }
 
+    // EMPTY RECENT LIST MESSAGE
+
+    private fun createEmptyText(): TextView {
+        return TextView(this).apply {
+            text = "No recently opened documents"
+            textSize = 14f
+            setTextColor(Color.GRAY)
+            gravity = Gravity.CENTER
+        }
+    }
+
     // PDF READER
 
-    private fun buildReaderInterface() {
+    private fun buildReaderInterface(ratios: List<Float>) {
 
         isReaderScreen = true
 
-        zoomScale = 1f
+        val reader = ZoomablePdfView(this)
+        zoomableView = reader
 
-        baseDisplayWidth = resources.displayMetrics.widthPixels
-            .coerceAtLeast(1)
-
-        recyclerView = RecyclerView(this).apply {
-            setBackgroundColor(Color.rgb(235, 238, 243))
-            layoutManager = LinearLayoutManager(this@MainActivity)
-            itemAnimator = null
-            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
-            isNestedScrollingEnabled = true
-        }
-
-        readerContent = FrameLayout(this).apply {
-            addView(
-                recyclerView,
-                FrameLayout.LayoutParams(
-                    baseDisplayWidth,
-                    FrameLayout.LayoutParams.MATCH_PARENT
-                )
+        setContentView(
+            reader,
+            ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
             )
-        }
-
-        readerScroller = HorizontalScrollView(this).apply {
-            setBackgroundColor(Color.rgb(235, 238, 243))
-            isHorizontalScrollBarEnabled = false
-            isFillViewport = true
-            overScrollMode = View.OVER_SCROLL_NEVER
-
-            addView(
-                readerContent,
-                HorizontalScrollView.LayoutParams(
-                    baseDisplayWidth,
-                    HorizontalScrollView.LayoutParams.MATCH_PARENT
-                )
-            )
-        }
-
-        scaleDetector = ScaleGestureDetector(
-            this,
-            object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
-
-                override fun onScale(
-                    detector: ScaleGestureDetector
-                ): Boolean {
-
-                    changeZoom(
-                        detector.scaleFactor,
-                        detector.focusX,
-                        detector.focusY
-                    )
-
-                    return true
-                }
-            }
         )
 
-        recyclerView.setOnTouchListener { _, event ->
-
-            scaleDetector.onTouchEvent(event)
-
-            false
-        }
-
-        setContentView(readerScroller)
-    }
-
-    // FOCAL POINT ZOOM
-
-    private fun changeZoom(
-        scaleFactor: Float,
-        focusX: Float,
-        focusY: Float
-    ) {
-
-        val oldZoom = zoomScale
-
-        val newZoom = (oldZoom * scaleFactor).coerceIn(
-            minimumZoom,
-            maximumZoom
+        reader.setDocument(
+            manager,
+            executor,
+            ratios
         )
-
-        if (newZoom == oldZoom) return
-
-        // Preserve the horizontal point beneath the fingers.
-        val oldScrollX = readerScroller.scrollX
-        val focalContentX = oldScrollX + focusX
-
-        val newScrollX = (
-            focalContentX * (newZoom / oldZoom) - focusX
-        ).roundToInt()
-
-        // Find the page beneath the vertical focal point.
-        val layoutManager =
-            recyclerView.layoutManager as LinearLayoutManager
-
-        val anchorView = recyclerView.findChildViewUnder(
-            focusX.coerceIn(0f, recyclerView.width.toFloat()),
-            focusY
-        )
-
-        var anchorPosition = RecyclerView.NO_POSITION
-        var anchorFraction = 0f
-
-        if (anchorView != null) {
-
-            val holder = recyclerView.getChildViewHolder(anchorView)
-
-            anchorPosition = holder.bindingAdapterPosition
-
-            if (
-                anchorPosition != RecyclerView.NO_POSITION &&
-                anchorPosition < pageRatios.size
-            ) {
-
-                val pageHeight = anchorView.height -
-                    dp(12)
-
-                if (pageHeight > 0) {
-
-                    val pageTop = anchorView.top
-
-                    anchorFraction = (
-                        (focusY - pageTop).toFloat() / pageHeight
-                    ).coerceIn(0f, 1f)
-                }
-            }
-        }
-
-        zoomScale = newZoom
-
-        val newWidth = (baseDisplayWidth * zoomScale).roundToInt()
-
-        // Update the horizontal content width.
-        readerContent.layoutParams =
-            readerContent.layoutParams.apply {
-                width = newWidth
-            }
-
-        // Update the RecyclerView width.
-        recyclerView.layoutParams =
-            recyclerView.layoutParams.apply {
-                width = newWidth
-            }
-
-        // Recalculate page dimensions.
-        pageAdapter?.notifyDataSetChanged()
-
-        // Restore the horizontal focal position after layout.
-        readerContent.post {
-
-            val maximumScrollX = (
-                readerContent.width - readerScroller.width
-            ).coerceAtLeast(0)
-
-            readerScroller.scrollTo(
-                newScrollX.coerceIn(0, maximumScrollX),
-                0
-            )
-
-            // Restore the vertical focal position.
-            if (
-                anchorPosition != RecyclerView.NO_POSITION &&
-                anchorPosition < pageRatios.size
-            ) {
-
-                val newPageHeight = (
-                    newWidth / pageRatios[anchorPosition]
-                ).toInt()
-
-                val spacing = dp(12)
-
-                val desiredOffset = (
-                    focusY - anchorFraction * newPageHeight
-                ).roundToInt()
-
-                layoutManager.scrollToPositionWithOffset(
-                    anchorPosition,
-                    desiredOffset
-                )
-            }
-        }
     }
 
     // PDF PICKER
 
     private fun openPdfPicker() {
 
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+        val intent = Intent(
+            Intent.ACTION_OPEN_DOCUMENT
+        ).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "application/pdf"
+
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
         }
@@ -456,7 +536,10 @@ class MainActivity : Activity() {
     ) {
         super.onActivityResult(requestCode, resultCode, data)
 
-        if (requestCode == PICK_PDF && resultCode == RESULT_OK) {
+        if (
+            requestCode == PICK_PDF &&
+            resultCode == RESULT_OK
+        ) {
 
             val uri = data?.data ?: return
 
@@ -504,28 +587,7 @@ class MainActivity : Activity() {
                         return@runOnUiThread
                     }
 
-                    currentUri = uri
-                    totalPages = count
-                    pageRatios = ratios
-
-                    buildReaderInterface()
-
-                    pageAdapter = PdfPageAdapter(
-                        manager,
-                        executor,
-                        ratios,
-                        {
-                            (baseDisplayWidth * 1.5f)
-                                .roundToInt()
-                                .coerceIn(600, 4096)
-                        },
-                        {
-                            (baseDisplayWidth * zoomScale)
-                                .roundToInt()
-                        }
-                    )
-
-                    recyclerView.adapter = pageAdapter
+                    buildReaderInterface(ratios)
                 }
 
             } catch (e: Exception) {
@@ -596,13 +658,33 @@ class MainActivity : Activity() {
             array.put(it.toString())
         }
 
-        getSharedPreferences(
-            PREFS_NAME,
-            MODE_PRIVATE
-        ).edit()
-            .putString(RECENT_KEY, array.toString())
-            .apply()
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        .edit()
+        .putString(RECENT_KEY, array.toString())
+        .apply()
     }
+
+    private fun removeRecentDocument(uri: Uri) {
+
+        val recent = getRecentDocuments().toMutableList()
+
+        recent.removeAll {
+            it.toString() == uri.toString()
+        }
+
+        val array = JSONArray()
+
+        recent.forEach {
+            array.put(it.toString())
+        }
+
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        .edit()
+        .putString(RECENT_KEY, array.toString())
+        .apply()
+    }
+
+    // DOCUMENT NAME
 
     private fun getDocumentName(uri: Uri): String {
 
@@ -638,7 +720,7 @@ class MainActivity : Activity() {
         return name ?: "PDF document"
     }
 
-    // BUTTON
+    /// BUTTON
 
     private fun makeButton(label: String): Button {
 
@@ -651,11 +733,14 @@ class MainActivity : Activity() {
             minWidth = dp(48)
             minHeight = dp(44)
 
-            backgroundTintList = ColorStateList.valueOf(
+            backgroundTintList =
+            ColorStateList.valueOf(
                 Color.rgb(239, 244, 255)
             )
         }
     }
+
+    // DP CONVERSION
 
     private fun dp(value: Int): Int {
         return (
@@ -671,10 +756,7 @@ class MainActivity : Activity() {
         if (isReaderScreen) {
 
             renderVersion.incrementAndGet()
-
-            pageAdapter = null
-            recyclerView.adapter = null
-
+            zoomableView = null
             buildHomeInterface()
 
         } else {
@@ -688,8 +770,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
 
         renderVersion.incrementAndGet()
-
-        pageAdapter = null
+        zoomableView = null
 
         executor.shutdownNow()
         manager.close()
