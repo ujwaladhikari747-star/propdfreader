@@ -3,8 +3,6 @@ package com.propdf.reader
 
 import android.app.Activity
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.database.Cursor
@@ -13,14 +11,21 @@ import android.graphics.Typeface
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.view.Gravity
+import android.view.ScaleGestureDetector
+import android.view.MotionEvent
 import android.view.View
 import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import org.json.JSONArray
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
-import org.json.JSONArray
+import kotlin.math.roundToInt
 
 class MainActivity : Activity() {
 
@@ -32,21 +37,26 @@ class MainActivity : Activity() {
     }
 
     private val manager = PdfDocumentManager()
-    private val executor = Executors.newSingleThreadExecutor()
-    private val handler = Handler(Looper.getMainLooper())
+    private val executor = Executors.newFixedThreadPool(2)
     private val renderVersion = AtomicInteger(0)
 
-    private lateinit var readerView: PdfReaderView
-    private lateinit var pageLabel: TextView
-    private lateinit var zoomLabel: TextView
-    private lateinit var previousButton: Button
-    private lateinit var nextButton: Button
+    private lateinit var recyclerView: RecyclerView
+    private lateinit var readerScroller: HorizontalScrollView
+    private lateinit var readerContent: FrameLayout
+    private lateinit var scaleDetector: ScaleGestureDetector
 
-    private var currentPage = 0
     private var totalPages = 0
     private var currentUri: Uri? = null
-    private var renderRunnable: Runnable? = null
+    private var pageAdapter: PdfPageAdapter? = null
     private var isReaderScreen = false
+
+    private var pageRatios: List<Float> = emptyList()
+
+    private var zoomScale = 1f
+    private val minimumZoom = 1f
+    private val maximumZoom = 4f
+
+    private var baseDisplayWidth = 0
 
     private val backgroundColor = Color.WHITE
     private val primaryColor = Color.rgb(37, 99, 235)
@@ -58,8 +68,8 @@ class MainActivity : Activity() {
         window.statusBarColor = backgroundColor
         window.navigationBarColor = backgroundColor
         window.decorView.systemUiVisibility =
-        View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
-        View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+            View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
+            View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
 
         buildHomeInterface()
     }
@@ -155,8 +165,6 @@ class MainActivity : Activity() {
 
             for (uri in recentDocuments) {
 
-                val documentName = getDocumentName(uri)
-
                 val item = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
@@ -179,7 +187,7 @@ class MainActivity : Activity() {
                 )
 
                 val name = TextView(this).apply {
-                    text = documentName
+                    text = getDocumentName(uri)
                     textSize = 14f
                     setTextColor(textColor)
                     maxLines = 2
@@ -236,106 +244,194 @@ class MainActivity : Activity() {
         setContentView(root)
     }
 
-    // READER SCREEN
+    // PDF READER
 
     private fun buildReaderInterface() {
 
         isReaderScreen = true
 
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(backgroundColor)
+        zoomScale = 1f
+
+        baseDisplayWidth = resources.displayMetrics.widthPixels
+            .coerceAtLeast(1)
+
+        recyclerView = RecyclerView(this).apply {
+            setBackgroundColor(Color.rgb(235, 238, 243))
+            layoutManager = LinearLayoutManager(this@MainActivity)
+            itemAnimator = null
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            isNestedScrollingEnabled = true
         }
 
-        // READING AREA
-
-        readerView = PdfReaderView(this)
-
-        readerView.setZoomListener { zoom ->
-            zoomLabel.text = "${(zoom * 100).toInt()}%"
-            scheduleHighResolutionRender()
-        }
-
-        root.addView(
-            readerView,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                0,
-                1f
+        readerContent = FrameLayout(this).apply {
+            addView(
+                recyclerView,
+                FrameLayout.LayoutParams(
+                    baseDisplayWidth,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
             )
-        )
-
-        // BOTTOM PAGE CONTROLS
-
-        addDivider(root)
-
-        val pageControls = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(dp(8), dp(8), dp(8), dp(8))
         }
 
-        previousButton = makeButton("‹")
+        readerScroller = HorizontalScrollView(this).apply {
+            setBackgroundColor(Color.rgb(235, 238, 243))
+            isHorizontalScrollBarEnabled = false
+            isFillViewport = true
+            overScrollMode = View.OVER_SCROLL_NEVER
 
-        pageLabel = TextView(this).apply {
-            text = "No document"
-            textSize = 14f
-            setTextColor(textColor)
-            gravity = Gravity.CENTER
+            addView(
+                readerContent,
+                HorizontalScrollView.LayoutParams(
+                    baseDisplayWidth,
+                    HorizontalScrollView.LayoutParams.MATCH_PARENT
+                )
+            )
         }
 
-        nextButton = makeButton("›")
+        scaleDetector = ScaleGestureDetector(
+            this,
+            object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
 
-        pageControls.addView(previousButton)
+                override fun onScale(
+                    detector: ScaleGestureDetector
+                ): Boolean {
 
-        pageControls.addView(
-            pageLabel,
-            LinearLayout.LayoutParams(0, dp(44), 1f)
+                    changeZoom(
+                        detector.scaleFactor,
+                        detector.focusX,
+                        detector.focusY
+                    )
+
+                    return true
+                }
+            }
         )
 
-        pageControls.addView(nextButton)
+        recyclerView.setOnTouchListener { _, event ->
 
-        previousButton.setOnClickListener {
-            if (currentPage > 0) {
-                currentPage--
-                showPage()
+            scaleDetector.onTouchEvent(event)
+
+            false
+        }
+
+        setContentView(readerScroller)
+    }
+
+    // FOCAL POINT ZOOM
+
+    private fun changeZoom(
+        scaleFactor: Float,
+        focusX: Float,
+        focusY: Float
+    ) {
+
+        val oldZoom = zoomScale
+
+        val newZoom = (oldZoom * scaleFactor).coerceIn(
+            minimumZoom,
+            maximumZoom
+        )
+
+        if (newZoom == oldZoom) return
+
+        // Preserve the horizontal point beneath the fingers.
+        val oldScrollX = readerScroller.scrollX
+        val focalContentX = oldScrollX + focusX
+
+        val newScrollX = (
+            focalContentX * (newZoom / oldZoom) - focusX
+        ).roundToInt()
+
+        // Find the page beneath the vertical focal point.
+        val layoutManager =
+            recyclerView.layoutManager as LinearLayoutManager
+
+        val anchorView = recyclerView.findChildViewUnder(
+            focusX.coerceIn(0f, recyclerView.width.toFloat()),
+            focusY
+        )
+
+        var anchorPosition = RecyclerView.NO_POSITION
+        var anchorFraction = 0f
+
+        if (anchorView != null) {
+
+            val holder = recyclerView.getChildViewHolder(anchorView)
+
+            anchorPosition = holder.bindingAdapterPosition
+
+            if (
+                anchorPosition != RecyclerView.NO_POSITION &&
+                anchorPosition < pageRatios.size
+            ) {
+
+                val pageHeight = anchorView.height -
+                    dp(12)
+
+                if (pageHeight > 0) {
+
+                    val pageTop = anchorView.top
+
+                    anchorFraction = (
+                        (focusY - pageTop).toFloat() / pageHeight
+                    ).coerceIn(0f, 1f)
+                }
             }
         }
 
-        nextButton.setOnClickListener {
-            if (currentPage < totalPages - 1) {
-                currentPage++
-                showPage()
+        zoomScale = newZoom
+
+        val newWidth = (baseDisplayWidth * zoomScale).roundToInt()
+
+        // Update the horizontal content width.
+        readerContent.layoutParams =
+            readerContent.layoutParams.apply {
+                width = newWidth
+            }
+
+        // Update the RecyclerView width.
+        recyclerView.layoutParams =
+            recyclerView.layoutParams.apply {
+                width = newWidth
+            }
+
+        // Recalculate page dimensions.
+        pageAdapter?.notifyDataSetChanged()
+
+        // Restore the horizontal focal position after layout.
+        readerContent.post {
+
+            val maximumScrollX = (
+                readerContent.width - readerScroller.width
+            ).coerceAtLeast(0)
+
+            readerScroller.scrollTo(
+                newScrollX.coerceIn(0, maximumScrollX),
+                0
+            )
+
+            // Restore the vertical focal position.
+            if (
+                anchorPosition != RecyclerView.NO_POSITION &&
+                anchorPosition < pageRatios.size
+            ) {
+
+                val newPageHeight = (
+                    newWidth / pageRatios[anchorPosition]
+                ).toInt()
+
+                val spacing = dp(12)
+
+                val desiredOffset = (
+                    focusY - anchorFraction * newPageHeight
+                ).roundToInt()
+
+                layoutManager.scrollToPositionWithOffset(
+                    anchorPosition,
+                    desiredOffset
+                )
             }
         }
-
-        root.addView(pageControls)
-
-        // ZOOM INDICATOR ONLY
-
-        val zoomControls = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(dp(8), dp(4), dp(8), dp(12))
-        }
-
-        zoomLabel = TextView(this).apply {
-            text = "100%"
-            textSize = 14f
-            setTextColor(textColor)
-            gravity = Gravity.CENTER
-        }
-
-        zoomControls.addView(
-            zoomLabel,
-            LinearLayout.LayoutParams(dp(75), dp(44))
-        )
-
-        root.addView(zoomControls)
-
-        setContentView(root)
-
-        updateNavigation()
     }
 
     // PDF PICKER
@@ -360,9 +456,7 @@ class MainActivity : Activity() {
     ) {
         super.onActivityResult(requestCode, resultCode, data)
 
-        if (requestCode == PICK_PDF &&
-            resultCode == RESULT_OK
-        ) {
+        if (requestCode == PICK_PDF && resultCode == RESULT_OK) {
 
             val uri = data?.data ?: return
 
@@ -372,7 +466,6 @@ class MainActivity : Activity() {
                     Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
             } catch (_: SecurityException) {
-                // The current read grant may still be usable.
             }
 
             loadPdf(uri)
@@ -388,6 +481,7 @@ class MainActivity : Activity() {
         executor.execute {
 
             try {
+
                 manager.open(contentResolver, uri)
 
                 val count = manager.pageCount
@@ -396,6 +490,10 @@ class MainActivity : Activity() {
                     throw IllegalStateException(
                         "This PDF has no readable pages"
                     )
+                }
+
+                val ratios = (0 until count).map { page ->
+                    manager.getPageAspectRatio(page)
                 }
 
                 saveRecentDocument(uri)
@@ -408,15 +506,26 @@ class MainActivity : Activity() {
 
                     currentUri = uri
                     totalPages = count
-                    currentPage = 0
+                    pageRatios = ratios
 
                     buildReaderInterface()
 
+                    pageAdapter = PdfPageAdapter(
+                        manager,
+                        executor,
+                        ratios,
+                        {
+                            (baseDisplayWidth * 1.5f)
+                                .roundToInt()
+                                .coerceIn(600, 4096)
+                        },
+                        {
+                            (baseDisplayWidth * zoomScale)
+                                .roundToInt()
+                        }
+                    )
 
-                    updateNavigation()
-
-                    readerView.resetZoom()
-                    showPage()
+                    recyclerView.adapter = pageAdapter
                 }
 
             } catch (e: Exception) {
@@ -446,21 +555,22 @@ class MainActivity : Activity() {
         )
 
         val json = preferences.getString(RECENT_KEY, "[]")
-
         val result = mutableListOf<Uri>()
 
         try {
+
             val array = JSONArray(json)
 
             for (i in 0 until array.length()) {
+
                 val value = array.optString(i)
 
                 if (value.isNotBlank()) {
                     result.add(Uri.parse(value))
                 }
             }
+
         } catch (_: Exception) {
-            // Ignore invalid saved history.
         }
 
         return result
@@ -490,8 +600,8 @@ class MainActivity : Activity() {
             PREFS_NAME,
             MODE_PRIVATE
         ).edit()
-        .putString(RECENT_KEY, array.toString())
-        .apply()
+            .putString(RECENT_KEY, array.toString())
+            .apply()
     }
 
     private fun getDocumentName(uri: Uri): String {
@@ -500,6 +610,7 @@ class MainActivity : Activity() {
         var cursor: Cursor? = null
 
         try {
+
             cursor = contentResolver.query(
                 uri,
                 arrayOf(OpenableColumns.DISPLAY_NAME),
@@ -509,6 +620,7 @@ class MainActivity : Activity() {
             )
 
             if (cursor != null && cursor.moveToFirst()) {
+
                 val index = cursor.getColumnIndex(
                     OpenableColumns.DISPLAY_NAME
                 )
@@ -519,7 +631,6 @@ class MainActivity : Activity() {
             }
 
         } catch (_: Exception) {
-            // The document may no longer be available.
         } finally {
             cursor?.close()
         }
@@ -527,114 +638,7 @@ class MainActivity : Activity() {
         return name ?: "PDF document"
     }
 
-    // PAGE RENDERING
-
-    private fun showPage() {
-
-        if (!manager.isOpen ||
-            currentPage !in 0 until totalPages
-        ) return
-
-        updateNavigation()
-
-        val version = renderVersion.incrementAndGet()
-        val page = currentPage
-
-        readerView.post {
-
-            val viewWidth = readerView.width
-
-            if (viewWidth <= 0) return@post
-
-            val zoom = readerView.getZoom()
-
-            val requestedWidth = (
-                viewWidth * zoom * 1.5f
-            ).toInt().coerceAtMost(4096)
-
-            executor.execute {
-
-                try {
-                    val ratio =
-                    manager.getPageAspectRatio(page)
-
-                    val bitmap = manager.renderPage(
-                        page,
-                        requestedWidth
-                    )
-
-                    runOnUiThread {
-
-                        if (version != renderVersion.get()) {
-                            if (!bitmap.isRecycled) {
-                                bitmap.recycle()
-                            }
-                            return@runOnUiThread
-                        }
-
-                        readerView.setPageBitmap(
-                            bitmap,
-                            ratio
-                        )
-                    }
-
-                } catch (e: Exception) {
-
-                    runOnUiThread {
-
-                        if (version == renderVersion.get()) {
-                            Toast.makeText(
-                                this,
-                                "Page rendering failed: ${e.message}",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private fun scheduleHighResolutionRender() {
-
-        if (!manager.isOpen) return
-
-        renderRunnable?.let {
-            handler.removeCallbacks(it)
-        }
-
-        val task = Runnable {
-            showPage()
-        }
-
-        renderRunnable = task
-
-        handler.postDelayed(task, 250)
-    }
-
-    private fun updateNavigation() {
-
-        pageLabel.text =
-        if (totalPages > 0) {
-            "Page ${currentPage + 1} of $totalPages"
-        } else {
-            "No document"
-        }
-
-        previousButton.isEnabled =
-        totalPages > 0 && currentPage > 0
-
-        nextButton.isEnabled =
-        totalPages > 0 && currentPage < totalPages - 1
-
-        previousButton.alpha =
-        if (previousButton.isEnabled) 1f else 0.4f
-
-        nextButton.alpha =
-        if (nextButton.isEnabled) 1f else 0.4f
-    }
-
-    // BUTTONS AND LAYOUT
+    // BUTTON
 
     private fun makeButton(label: String): Button {
 
@@ -646,29 +650,14 @@ class MainActivity : Activity() {
             setPadding(dp(8), 0, dp(8), 0)
             minWidth = dp(48)
             minHeight = dp(44)
+
             backgroundTintList = ColorStateList.valueOf(
                 Color.rgb(239, 244, 255)
             )
         }
     }
 
-    private fun addDivider(parent: LinearLayout) {
-
-        val divider = View(this).apply {
-            setBackgroundColor(Color.rgb(230, 233, 238))
-        }
-
-        parent.addView(
-            divider,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(1)
-            )
-        )
-    }
-
     private fun dp(value: Int): Int {
-
         return (
             value * resources.displayMetrics.density
         ).toInt()
@@ -680,9 +669,16 @@ class MainActivity : Activity() {
     override fun onBackPressed() {
 
         if (isReaderScreen) {
+
             renderVersion.incrementAndGet()
+
+            pageAdapter = null
+            recyclerView.adapter = null
+
             buildHomeInterface()
+
         } else {
+
             super.onBackPressed()
         }
     }
@@ -693,15 +689,10 @@ class MainActivity : Activity() {
 
         renderVersion.incrementAndGet()
 
-        renderRunnable?.let {
-            handler.removeCallbacks(it)
-        }
+        pageAdapter = null
 
-        executor.execute {
-            manager.close()
-        }
-
-        executor.shutdown()
+        executor.shutdownNow()
+        manager.close()
 
         super.onDestroy()
     }

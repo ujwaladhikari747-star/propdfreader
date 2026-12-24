@@ -3,6 +3,7 @@ package com.propdf.reader
 
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.util.LruCache
@@ -17,7 +18,8 @@ class PdfPageAdapter(
     private val manager: PdfDocumentManager,
     private val executor: ExecutorService,
     private val pageRatios: List<Float>,
-    private val getRenderWidth: () -> Int
+    private val getRenderWidth: () -> Int,
+    private val getDisplayWidth: () -> Int
 ) : RecyclerView.Adapter<PdfPageAdapter.PageHolder>() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -49,9 +51,17 @@ class PdfPageAdapter(
             setBackgroundColor(Color.rgb(235, 238, 243))
         }
 
+        val pageBackground = GradientDrawable().apply {
+            setColor(Color.WHITE)
+            setStroke(
+                (1 * parent.resources.displayMetrics.density).toInt(),
+                Color.rgb(220, 220, 220)
+            )
+        }
+
         val imageView = ImageView(parent.context).apply {
             scaleType = ImageView.ScaleType.FIT_XY
-            setBackgroundColor(Color.WHITE)
+            background = pageBackground
         }
 
         container.addView(
@@ -75,9 +85,11 @@ class PdfPageAdapter(
     ) {
 
         val ratio = pageRatios[position]
-        val renderWidth = getRenderWidth().coerceIn(600, 4096)
 
-        val pageHeight = (renderWidth / ratio).toInt()
+        val displayWidth = getDisplayWidth().coerceAtLeast(1)
+        val displayHeight = (displayWidth / ratio).toInt()
+
+        val renderWidth = getRenderWidth().coerceIn(600, 4096)
 
         val spacing = (
             12 * holder.container.resources.displayMetrics.density
@@ -86,16 +98,17 @@ class PdfPageAdapter(
         holder.itemView.layoutParams =
             (holder.itemView.layoutParams
                 ?: RecyclerView.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    pageHeight + spacing
+                    displayWidth,
+                    displayHeight + spacing
                 )).apply {
-                height = pageHeight + spacing
+                width = displayWidth
+                height = displayHeight + spacing
             }
 
         holder.imageView.layoutParams =
             FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                pageHeight
+                displayWidth,
+                displayHeight
             )
 
         holder.boundPosition = position
@@ -118,10 +131,7 @@ class PdfPageAdapter(
             var bitmap: Bitmap? = null
 
             try {
-                bitmap = manager.renderPage(
-                    position,
-                    renderWidth
-                )
+                bitmap = manager.renderPage(position, renderWidth)
 
                 val result = bitmap
 
@@ -138,6 +148,7 @@ class PdfPageAdapter(
                         holder.imageView.setImageBitmap(result)
 
                     } else {
+
                         result?.let {
                             if (!it.isRecycled) {
                                 it.recycle()
@@ -147,6 +158,7 @@ class PdfPageAdapter(
                 }
 
             } catch (_: Exception) {
+
                 bitmap?.let {
                     if (!it.isRecycled) {
                         it.recycle()
@@ -160,6 +172,7 @@ class PdfPageAdapter(
         holder.boundPosition = -1
         holder.renderToken = renderSequence.incrementAndGet()
         holder.imageView.setImageDrawable(null)
+
         super.onViewRecycled(holder)
     }
 }

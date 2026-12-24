@@ -13,15 +13,17 @@ import kotlin.math.max
 class PdfDocumentManager : Closeable {
 
     private var fileDescriptor: ParcelFileDescriptor? = null
+
     @Volatile
     private var renderer: PdfRenderer? = null
 
     val pageCount: Int
-    get() = renderer?.pageCount ?: 0
+        get() = renderer?.pageCount ?: 0
 
     val isOpen: Boolean
-    get() = renderer != null
+        get() = renderer != null
 
+    @Synchronized
     fun open(
         resolver: ContentResolver,
         uri: Uri
@@ -29,22 +31,24 @@ class PdfDocumentManager : Closeable {
         close()
 
         val descriptor = resolver.openFileDescriptor(uri, "r")
-        ?: throw IllegalStateException("Cannot open PDF file")
+            ?: throw IllegalStateException("Cannot open PDF file")
 
         try {
             val pdf = PdfRenderer(descriptor)
 
             fileDescriptor = descriptor
             renderer = pdf
+
         } catch (e: Exception) {
             descriptor.close()
             throw e
         }
     }
 
+    @Synchronized
     fun getPageAspectRatio(pageIndex: Int): Float {
         val pdf = renderer
-        ?: throw IllegalStateException("No PDF is open")
+            ?: throw IllegalStateException("No PDF is open")
 
         require(pageIndex in 0 until pdf.pageCount)
 
@@ -57,12 +61,13 @@ class PdfDocumentManager : Closeable {
         }
     }
 
+    @Synchronized
     fun renderPage(
         pageIndex: Int,
         requestedWidth: Int
     ): Bitmap {
         val pdf = renderer
-        ?: throw IllegalStateException("No PDF is open")
+            ?: throw IllegalStateException("No PDF is open")
 
         require(pageIndex in 0 until pdf.pageCount)
 
@@ -72,7 +77,7 @@ class PdfDocumentManager : Closeable {
             val width = max(1, requestedWidth.coerceAtMost(4096))
 
             val aspectRatio =
-            page.height.toFloat() / page.width.toFloat()
+                page.height.toFloat() / page.width.toFloat()
 
             val height = max(
                 1,
@@ -111,6 +116,7 @@ class PdfDocumentManager : Closeable {
         }
     }
 
+    @Synchronized
     override fun close() {
         renderer?.close()
         renderer = null
